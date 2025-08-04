@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GitHub Mutual Follow Checker</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔍 GitHub Mutual Follow Checker</h1>
+            <p>Discover who follows you back on GitHub</p>
+        </div>
+
+        <div class="search-card">
+            <form class="search-form" id="searchForm">
+                <div class="input-group">
+                    <label for="username">GitHub Username</label>
+                    <input 
+                        type="text" 
+                        id="username" 
+                        placeholder="Enter your GitHub username"
+                        required
+                    >
+                </div>
+                <button type="submit" class="check-btn" id="checkBtn">
+                    Check Follows
+                </button>
+            </form>
+        </div>
+
+        <div class="error" id="errorMsg"></div>
+
+        <div class="loading" id="loading">
+            <div class="spinner"></div>
+            <p>Analyzing your GitHub followers...</p>
+        </div>
+
+        <div class="results" id="results">
+            <div class="stats-grid">
+                <div class="stat-card mutual">
+                    <div class="stat-number" id="mutualCount">0</div>
+                    <div class="stat-label">Mutual Follows</div>
+                </div>
+                <div class="stat-card not-following">
+                    <div class="stat-number" id="notFollowingCount">0</div>
+                    <div class="stat-label">Not Following Back</div>
+                </div>
+                <div class="stat-card following">
+                    <div class="stat-number" id="followingCount">0</div>
+                    <div class="stat-label">You Follow</div>
+                </div>
+                <div class="stat-card followers">
+                    <div class="stat-number" id="followersCount">0</div>
+                    <div class="stat-label">Follow You</div>
+                </div>
+            </div>
+
+            <div class="user-lists">
+                <div class="user-list">
+                    <div class="list-header">
+                        <svg class="list-icon" fill="#10b981" viewBox="0 0 20 20">
+                            <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"></path>
+                        </svg>
+                        <h3 class="list-title">Mutual Follows</h3>
+                    </div>
+                    <div id="mutualList"></div>
+                </div>
+
+                <div class="user-list">
+                    <div class="list-header">
+                        <svg class="list-icon" fill="#ef4444" viewBox="0 0 20 20">
+                            <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"></path>
+                        </svg>
+                        <h3 class="list-title">Not Following Back</h3>
+                    </div>
+                    <div id="notFollowingList"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        class GitHubFollowChecker {
+            constructor() {
+                this.username = '';
+                this.following = [];
+                this.followers = [];
+                this.mutual = [];
+                this.notFollowingBack = [];
+                
+                this.initEventListeners();
+            }
+
+            initEventListeners() {
+                document.getElementById('searchForm').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    this.checkFollows();
+                });
+            }
+
+            async checkFollows() {
+                const username = document.getElementById('username').value.trim();
+
+                if (!username) {
+                    this.showError('Please enter a GitHub username');
+                    return;
+                }
+
+                this.username = username;
+
+                this.showLoading(true);
+                this.hideError();
+                this.hideResults();
+
+                try {
+                    if (!navigator.onLine) {
+                        throw new Error('No internet connection. Please check your network and try again.');
+                    }
+
+                    // Fetch following and followers concurrently
+                    const [following, followers] = await Promise.all([
+                        this.fetchAllUsers(`/users/${username}/following`),
+                        this.fetchAllUsers(`/users/${username}/followers`)
+                    ]);
+
+                    this.following = following;
+                    this.followers = followers;
+
+                    this.analyzeMutualFollows();
+                    this.displayResults();
+
+                } catch (error) {
+                    console.error('Error:', error);
+                    
+                    let errorMessage = error.message;
+                    
+                    if (error.message.includes('Failed to fetch') || error.message.includes('ERR_NAME_NOT_RESOLVED')) {
+                        errorMessage = 'Network error: Cannot connect to GitHub. Please check your internet connection and try again.';
+                    } else if (error.message.includes('User not found')) {
+                        errorMessage = `User "${username}" not found. Please check the username and try again.`;
+                    } else if (error.message.includes('rate limit')) {
+                        errorMessage = 'GitHub API rate limit exceeded. Please wait a few minutes before trying again.';
+                    }
+                    
+                    this.showError(errorMessage);
+                } finally {
+                    this.showLoading(false);
+                }
+            }
+
+            async fetchAllUsers(endpoint) {
+                let users = [];
+                let page = 1;
+                const perPage = 100;
+
+                while (true) {
+                    try {
+                        const response = await this.fetchGitHubAPI(`${endpoint}?per_page=${perPage}&page=${page}`);
+                        
+                        if (response.length === 0) break;
+                        
+                        users = users.concat(response);
+                        page++;
+
+                        // Prevent infinite loop for users with many followers
+                        if (page > 50) break; // Max 5000 users
+                    } catch (error) {
+                        // If its a network error on the first page, throw it immediately
+                        if (page === 1) {
+                            throw error;
+                        }
+                        // If its not the first page, just stop fetching more pages
+                        console.warn(`Failed to fetch page ${page}: ${error.message}`);
+                        break;
+                    }
+                }
+
+                return users;
+            }
+
+            async fetchGitHubAPI(endpoint, retryCount = 0) {
+                const headers = {
+                    'Accept': 'application/vnd.github.v3+json',
+                    'User-Agent': 'GitHub-Mutual-Follow-Checker'
+                };
+
+                try {
+                    const response = await fetch(`https://api.github.com${endpoint}`, { 
+                        headers,
+                        timeout: 10000 // 10 second timeout
+                    });
+
+                    if (!response.ok) {
+                        if (response.status === 404) {
+                            throw new Error('User not found. Please check the username.');
+                        } else if (response.status === 403) {
+                            throw new Error('API rate limit exceeded. Please try again later or use the app less frequently.');
+                        } else {
+                            throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
+                        }
+                    }
+
+                    return await response.json();
+                } catch (error) {
+                    if (error instanceof TypeError && error.message === 'Failed to fetch') {
+                        if (retryCount < 2) {
+                            console.log(`Retrying request... (${retryCount + 1}/2)`);
+                            await new Promise(resolve => setTimeout(resolve, 2000)); // Wait 2 seconds
+                            return this.fetchGitHubAPI(endpoint, retryCount + 1);
+                        }
+                        throw new Error('Network error: Please check your internet connection and try again.');
+                    }
+                    if (error.message.includes('ERR_NAME_NOT_RESOLVED')) {
+                        throw new Error('Network error: Cannot connect to GitHub API. Please check your internet connection.');
+                    }
+                    throw error;
+                }
+            }
+
+            analyzeMutualFollows() {
+                const followersSet = new Set(this.followers.map(user => user.login));
+                
+                this.mutual = this.following.filter(user => followersSet.has(user.login));
+                this.notFollowingBack = this.following.filter(user => !followersSet.has(user.login));
+            }
+
+            displayResults() {
+                // Update statistics
+                document.getElementById('mutualCount').textContent = this.mutual.length;
+                document.getElementById('notFollowingCount').textContent = this.notFollowingBack.length;
+                document.getElementById('followingCount').textContent = this.following.length;
+                document.getElementById('followersCount').textContent = this.followers.length;
+
+                // Display user lists
+                this.displayUserList('mutualList', this.mutual, 'mutual');
+                this.displayUserList('notFollowingList', this.notFollowingBack, 'not-following');
+
+                this.showResults();
+            }
+
+            displayUserList(containerId, users, type) {
+                const container = document.getElementById(containerId);
+                
+                if (users.length === 0) {
+                    container.innerHTML = `
+                        <div class="empty-state">
+                            <p>No users found in this category</p>
+                        </div>
+                    `;
+                    return;
+                }
+
+                container.innerHTML = users.map(user => `
+                    <div class="user-item">
+                        <img src="${user.avatar_url}" alt="${user.login}" class="user-avatar">
+                        <div class="user-info">
+                            <a href="${user.html_url}" target="_blank" class="user-name">
+                                ${user.login}
+                            </a>
+                            ${user.name ? `<div class="user-bio">${user.name}</div>` : ''}
+                        </div>
+                        <span class="status-badge ${type}-badge">
+                            ${type === 'mutual' ? 'Mutual' : 'Not Following'}
+                        </span>
+                    </div>
+                `).join('');
+            }
+
+            showLoading(show) {
+                const loading = document.getElementById('loading');
+                const btn = document.getElementById('checkBtn');
+                
+                if (show) {
+                    loading.style.display = 'block';
+                    btn.disabled = true;
+                    btn.textContent = 'Checking...';
+                } else {
+                    loading.style.display = 'none';
+                    btn.disabled = false;
+                    btn.textContent = 'Check Follows';
+                }
+            }
+
+            showResults() {
+                document.getElementById('results').style.display = 'block';
+            }
+
+            hideResults() {
+                document.getElementById('results').style.display = 'none';
+            }
+
+            showError(message) {
+                const errorEl = document.getElementById('errorMsg');
+                errorEl.innerHTML = `
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <span style="font-size: 1.2rem;">⚠️</span>
+                        <div>
+                            <strong>Error:</strong> ${message}
+                            ${message.includes('Network error') || message.includes('internet connection') ? 
+                                '<br><small>Try refreshing the page or checking your internet connection.</small>' : ''}
+                            ${message.includes('rate limit') ? 
+                                '<br><small>GitHub limits requests per hour. Please wait and try again later.</small>' : ''}
+                        </div>
+                    </div>
+                `;
+                errorEl.style.display = 'block';
+                
+                // Auto-hide error after 10 seconds for network errors
+                if (message.includes('Network error') || message.includes('internet connection')) {
+                    setTimeout(() => {
+                        this.hideError();
+                    }, 10000);
+                }
+            }
+
+            hideError() {
+                document.getElementById('errorMsg').style.display = 'none';
+            }
+        }
+
+        // Initialize the app
+        document.addEventListener('DOMContentLoaded', () => {
+            new GitHubFollowChecker();
+        });
+    </script>
+</body>
+</html>
